@@ -342,7 +342,7 @@ export async function authenticateUser(identifier, password) {
 
   const stmt = db.prepare(`
     SELECT id, username, email, password_hash FROM users
-    WHERE (username = ? OR email = ?)
+    WHERE (username = ? COLLATE NOCASE OR email = ?)
   `);
 
   const user = stmt.get(normalizedIdentifier, normalizedIdentifier.toLowerCase());
