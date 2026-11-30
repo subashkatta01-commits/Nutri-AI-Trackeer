@@ -28,7 +28,7 @@ if (isSupabase) {
     .reduce((ready, statement) => ready.then(() => postgresPool.query(statement)), Promise.resolve());
   db = {
     prepare(sql) {
-      const postgresSql = toPostgresSql(sql);
+      const postgresSql = toPostgresSql(sql, localTimeZone);
       return {
         async all(...params) {
           await postgresReady;
