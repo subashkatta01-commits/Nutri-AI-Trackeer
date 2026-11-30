@@ -291,8 +291,8 @@ export function validateWaterInput(req, res, next) {
  * Validate a progress photo upload (POST /api/progress-photos).
  *
  * The photo is compressed in the browser before upload, so the ceiling here is
- * deliberately generous but still bounded - the blob is stored inline in SQLite
- * and an unbounded payload would grow the database file without limit.
+ * deliberately generous but still bounded - the blob is stored inline in the
+ * database and an unbounded payload would grow storage without limit.
  */
 export function validateProgressPhotoInput(req, res, next) {
   const { imageBase64, note, weightKg, date } = req.body;
@@ -699,7 +699,7 @@ export function validateResetPasswordInput(req, res, next) {
 /**
  * Verify signed HS256 access token and confirm its user still exists.
  */
-export function verifyToken(req, res, next) {
+export async function verifyToken(req, res, next) {
   const authorization = req.headers.authorization || '';
   const [scheme, token] = authorization.split(' ');
 
@@ -712,7 +712,7 @@ export function verifyToken(req, res, next) {
 
   try {
     const userId = verifyJwtToken(token);
-    if (!Number.isInteger(userId) || userId < 1 || !getUserById(userId)) {
+    if (!Number.isInteger(userId) || userId < 1 || !await getUserById(userId)) {
       throw new Error('Invalid token');
     }
     req.userId = userId;

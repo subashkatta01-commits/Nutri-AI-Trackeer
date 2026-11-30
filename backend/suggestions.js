@@ -289,9 +289,11 @@ function buildPhotoSuggestion(weightLogs, profile) {
  * `days` is clamped by the endpoint. Every figure comes from stored meals and
  * the saved targets, so the output can never contradict the dashboard.
  */
-export function getSuggestions(userId, { days = 7 } = {}) {
-  const goalsRow = getNutritionGoals(userId);
-  const profile = getUserProfile(userId);
+export async function getSuggestions(userId, { days = 7 } = {}) {
+  const [goalsRow, profile] = await Promise.all([
+    getNutritionGoals(userId),
+    getUserProfile(userId)
+  ]);
 
   const targets = {
     daily_calorie_target: goalsRow?.daily_calorie_target || 0,
@@ -303,10 +305,12 @@ export function getSuggestions(userId, { days = 7 } = {}) {
   const endDate = toLocalDateString(new Date());
   const startDate = shiftDays(endDate, -(days - 1));
 
-  const dailyRows = getDailyMacroTotals(userId, startDate, endDate);
-  const mealTypes = getMealTypePerformance(userId, startDate, endDate);
-  const frequentMeals = getFrequentMeals(userId, startDate, endDate);
-  const weightLogs = getWeightLogs(userId, 60);
+  const [dailyRows, mealTypes, frequentMeals, weightLogs] = await Promise.all([
+    getDailyMacroTotals(userId, startDate, endDate),
+    getMealTypePerformance(userId, startDate, endDate),
+    getFrequentMeals(userId, startDate, endDate),
+    getWeightLogs(userId, 60)
+  ]);
 
   const loggedDays = dailyRows.filter((row) => row.totalCalories > 0).length;
 

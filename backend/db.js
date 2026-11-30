@@ -1,12 +1,63 @@
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
+import { readFileSync } from 'node:fs';
+import dotenv from 'dotenv';
+import pg from 'pg';
+import { toPostgresSql } from './postgresSql.js';
+import { createPostgresPool } from './postgresPool.js';
 
-const db = new Database('diet_tracker.sqlite');
+dotenv.config();
 
-// Enable WAL mode for better write performance
-db.pragma('journal_mode = WAL');
+const { types } = pg;
+const databaseUrl = process.env.DATABASE_URL?.trim();
+const isSupabase = Boolean(databaseUrl);
+const localTimeZone = (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC').replace(/'/g, "''");
+let db;
+let postgresPool;
+let postgresReady = Promise.resolve();
 
+if (isSupabase) {
+  types.setTypeParser(20, Number);
+  types.setTypeParser(1700, Number);
+  postgresPool = createPostgresPool(databaseUrl);
+  postgresReady = readFileSync(new URL('./supabase-schema.sql', import.meta.url), 'utf8')
+    .split(';')
+    .map((statement) => statement.trim())
+    .filter(Boolean)
+    .reduce((ready, statement) => ready.then(() => postgresPool.query(statement)), Promise.resolve());
+  db = {
+    prepare(sql) {
+      const postgresSql = toPostgresSql(sql);
+      return {
+        async all(...params) {
+          await postgresReady;
+          return (await postgresPool.query(postgresSql, params)).rows;
+        },
+        async get(...params) {
+          await postgresReady;
+          return (await postgresPool.query(postgresSql, params)).rows[0];
+        },
+        async run(...params) {
+          await postgresReady;
+          let query = postgresSql;
+          if (/^\s*INSERT\s+INTO\s+(?!pending_signups\b)/i.test(query) && !/\bRETURNING\b/i.test(query)) {
+            query += ' RETURNING id';
+          }
+          const result = await postgresPool.query(query, params);
+          return { changes: result.rowCount, lastInsertRowid: result.rows[0]?.id };
+        }
+      };
+    }
+  };
+} else {
+  db = new Database('diet_tracker.sqlite');
+  db.pragma('journal_mode = WAL');
+}
+
+if (isSupabase) await postgresReady;
+
+if (!isSupabase) {
 // Step 1: Create basic tables if they don't exist
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
@@ -197,6 +248,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_water_logs_user_date ON water_logs(user_id, logged_on);
   CREATE INDEX IF NOT EXISTS idx_progress_photos_user_date ON progress_photos(user_id, logged_on);
 `);
+}
 
 // ========== HELPERS ==========
 
@@ -217,6 +269,7 @@ export function toLocalDateString(date) {
 
 
 // ========== PASSWORD RESET TOKENS TABLE ==========
+if (!isSupabase) {
 db.exec(`
   CREATE TABLE IF NOT EXISTS password_reset_tokens (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -231,6 +284,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_token ON password_reset_tokens(token);
   CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user_id ON password_reset_tokens(user_id);
 `);
+}
 
 // ========== USER MANAGEMENT ==========
 
@@ -265,14 +319,37 @@ export async function comparePassword(password, storedHash) {
 export async function createUser(username, email, password) {
   try {
     const passwordHash = await hashPassword(password);
-    return createUserWithPasswordHash(username, email, passwordHash);
+    return await createUserWithPasswordHash(username, email, passwordHash);
   } catch (error) {
     throw new Error(`User creation failed: ${error.message}`);
   }
 }
 
 /** Create a user from a previously hashed password and seed default goals atomically. */
-export function createUserWithPasswordHash(username, email, passwordHash) {
+export async function createUserWithPasswordHash(username, email, passwordHash) {
+  if (isSupabase) {
+    await postgresReady;
+    const client = await postgresPool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query(
+        'INSERT INTO users (username, email, password_hash) VALUES ($1, $2, $3) RETURNING id',
+        [username, email, passwordHash]
+      );
+      await client.query(
+        'INSERT INTO nutrition_goals (user_id, daily_calorie_target, daily_protein_target, daily_carbs_target, daily_fats_target) VALUES ($1, 2000, 150, 250, 65)',
+        [rows[0].id]
+      );
+      await client.query('COMMIT');
+      return rows[0].id;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   const createUserTransaction = db.transaction(() => {
     const stmt = db.prepare(`
       INSERT INTO users (username, email, password_hash)
@@ -282,49 +359,52 @@ export function createUserWithPasswordHash(username, email, passwordHash) {
     const info = stmt.run(username, email, passwordHash);
     
     // Create default nutrition goals for new user
-    createNutritionGoals(info.lastInsertRowid);
+    db.prepare(`
+      INSERT INTO nutrition_goals (user_id, daily_calorie_target, daily_protein_target, daily_carbs_target, daily_fats_target)
+      VALUES (?, 2000, 150, 250, 65)
+    `).run(info.lastInsertRowid);
     return info.lastInsertRowid;
   });
 
   return createUserTransaction(username, email, passwordHash);
 }
 
-export function cleanupExpiredPendingSignups() {
+export async function cleanupExpiredPendingSignups() {
   return db.prepare('DELETE FROM pending_signups WHERE expires_at <= ?').run(Date.now());
 }
 
-export function usernameExists(username) {
-  return Boolean(db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(username));
+export async function usernameExists(username) {
+  return Boolean(await db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(username));
 }
 
-export function pendingSignupUsernameExists(username, exceptEmail = '') {
-  cleanupExpiredPendingSignups();
-  return Boolean(db.prepare(`
+export async function pendingSignupUsernameExists(username, exceptEmail = '') {
+  await cleanupExpiredPendingSignups();
+  return Boolean(await db.prepare(`
     SELECT 1 FROM pending_signups
     WHERE username = ? COLLATE NOCASE AND email <> ? AND expires_at > ?
   `).get(username, exceptEmail, Date.now()));
 }
 
-export function savePendingSignup({ username, email, passwordHash, codeHash, expiresAt, createdAt = Date.now() }) {
-  cleanupExpiredPendingSignups();
+export async function savePendingSignup({ username, email, passwordHash, codeHash, expiresAt, createdAt = Date.now() }) {
+  await cleanupExpiredPendingSignups();
   // Clear any existing pending record for this email or username to prevent index collisions
-  db.prepare('DELETE FROM pending_signups WHERE email = ? OR username = ? COLLATE NOCASE').run(email, username);
-  db.prepare(`
+  await db.prepare('DELETE FROM pending_signups WHERE email = ? OR username = ? COLLATE NOCASE').run(email, username);
+  await db.prepare(`
     INSERT INTO pending_signups (email, username, password_hash, code_hash, expires_at, attempts, created_at)
     VALUES (?, ?, ?, ?, ?, 0, ?)
   `).run(email, username, passwordHash, codeHash, expiresAt, createdAt);
 }
 
-export function getPendingSignup(email) {
-  cleanupExpiredPendingSignups();
-  return db.prepare('SELECT * FROM pending_signups WHERE email = ? AND expires_at > ?').get(email, Date.now()) || null;
+export async function getPendingSignup(email) {
+  await cleanupExpiredPendingSignups();
+  return (await db.prepare('SELECT * FROM pending_signups WHERE email = ? AND expires_at > ?').get(email, Date.now())) || null;
 }
 
-export function incrementPendingSignupAttempts(email) {
+export async function incrementPendingSignupAttempts(email) {
   return db.prepare('UPDATE pending_signups SET attempts = attempts + 1 WHERE email = ?').run(email);
 }
 
-export function deletePendingSignup(email) {
+export async function deletePendingSignup(email) {
   return db.prepare('DELETE FROM pending_signups WHERE email = ?').run(email);
 }
 
@@ -345,7 +425,7 @@ export async function authenticateUser(identifier, password) {
     WHERE (username = ? COLLATE NOCASE OR email = ?)
   `);
 
-  const user = stmt.get(normalizedIdentifier, normalizedIdentifier.toLowerCase());
+  const user = await stmt.get(normalizedIdentifier, normalizedIdentifier.toLowerCase());
   if (!user) return null;
 
   let valid = false;
@@ -364,7 +444,7 @@ export async function authenticateUser(identifier, password) {
     if (valid) {
       try {
         const newHash = await hashPassword(password);
-        db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, user.id);
+        await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, user.id);
         console.log(`🔐 Transparently re-hashed legacy password for user ${user.id} with bcrypt.`);
       } catch (rehashError) {
         console.error(`Transparent re-hash failed for user ${user.id}:`, rehashError.message);
@@ -381,7 +461,7 @@ export async function authenticateUser(identifier, password) {
 /**
  * Get user by ID
  */
-export function getUserById(userId) {
+export async function getUserById(userId) {
   const stmt = db.prepare(`
     SELECT u.id, u.username, u.email, u.created_at,
       IFNULL(p.onboarding_completed, 0) as onboarding_completed
@@ -395,11 +475,11 @@ export function getUserById(userId) {
 /**
  * Check if email exists
  */
-export function emailExists(email) {
+export async function emailExists(email) {
   const stmt = db.prepare(`
     SELECT COUNT(*) as count FROM users WHERE email = ?
   `);
-  const result = stmt.get(email);
+  const result = await stmt.get(email);
   return result.count > 0;
 }
 
@@ -407,8 +487,8 @@ export function emailExists(email) {
  * Get a user's stored password hash by ID (for password verification without
  * exposing the hash in the normal user response).
  */
-export function getUserPasswordHash(userId) {
-  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(userId);
+export async function getUserPasswordHash(userId) {
+  const row = await db.prepare('SELECT password_hash FROM users WHERE id = ?').get(userId);
   return row?.password_hash || null;
 }
 
@@ -417,19 +497,19 @@ export function getUserPasswordHash(userId) {
  * it with a new bcrypt hash.
  */
 export async function changeUserPassword(userId, currentPassword, newPassword) {
-  const user = getUserById(userId);
+  const user = await getUserById(userId);
   if (!user) throw new Error('User not found.');
 
   // We need the stored hash to verify the current password. getUserById omits
   // password_hash, so fetch it directly.
-  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(userId);
+  const row = await db.prepare('SELECT password_hash FROM users WHERE id = ?').get(userId);
   if (!row) throw new Error('User not found.');
 
   const valid = await comparePassword(currentPassword, row.password_hash);
   if (!valid) throw new Error('Current password is incorrect.');
 
   const newHash = await hashPassword(newPassword);
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, userId);
+  await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, userId);
   return { success: true };
 }
 
@@ -441,19 +521,19 @@ export async function changeUserPassword(userId, currentPassword, newPassword) {
  */
 export async function createPasswordResetToken(email) {
   const normalizedEmail = String(email || '').trim().toLowerCase();
-  const row = db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedEmail);
+  const row = await db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedEmail);
   if (!row) {
     // Do not reveal whether the email exists. Return a generic success marker.
     return { emailExists: false, token: null };
   }
 
   // Invalidate any existing unused tokens for this user.
-  db.prepare('UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0').run(row.id);
+  await db.prepare('UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0').run(row.id);
 
   const token = crypto.randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString(); // 1 hour
 
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO password_reset_tokens (user_id, token, expires_at)
     VALUES (?, ?, ?)
   `).run(row.id, token, expiresAt);
@@ -465,14 +545,13 @@ export async function createPasswordResetToken(email) {
  * Verify a password reset token is valid and not expired/used.
  * Returns the user id if valid, null otherwise.
  */
-export function verifyPasswordResetToken(token) {
-  const row = db.prepare(`
+export async function verifyPasswordResetToken(token) {
+  const row = await db.prepare(`
     SELECT prt.user_id, prt.expires_at, prt.used, u.id as userId
     FROM password_reset_tokens prt
     JOIN users u ON u.id = prt.user_id
     WHERE prt.token = ? AND prt.used = 0
   `).get(token);
-
   if (!row) return null;
   if (new Date(row.expires_at) <= new Date()) return null;
   return row.userId;
@@ -482,44 +561,46 @@ export function verifyPasswordResetToken(token) {
  * Reset a user's password using a valid reset token. Marks the token as used.
  */
 export async function resetPasswordWithToken(token, newPassword) {
-  const userId = verifyPasswordResetToken(token);
+  const userId = await verifyPasswordResetToken(token);
   if (!userId) throw new Error('Invalid or expired reset token.');
 
   const newHash = await hashPassword(newPassword);
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, userId);
-  db.prepare('UPDATE password_reset_tokens SET used = 1 WHERE token = ?').run(token);
+  await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, userId);
+  await db.prepare('UPDATE password_reset_tokens SET used = 1 WHERE token = ?').run(token);
   return { success: true };
 }
 
 /**
  * Delete a user account and all associated data (cascades via foreign keys).
  */
-export function deleteUserAccount(userId) {
-  const user = getUserById(userId);
+export async function deleteUserAccount(userId) {
+  const user = await getUserById(userId);
   if (!user) throw new Error('User not found.');
 
   // Invalidate any pending reset tokens for this user.
-  db.prepare('UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0').run(userId);
+  await db.prepare('UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0').run(userId);
 
   // Delete the user (cascades to profiles, goals, meal logs, etc. via ON DELETE CASCADE).
-  db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+  await db.prepare('DELETE FROM users WHERE id = ?').run(userId);
   return { success: true };
 }
 
 /**
  * Gather all of a user's data for export (CSV / PDF / download).
  */
-export function exportUserData(userId) {
-  const user = getUserById(userId);
+export async function exportUserData(userId) {
+  const user = await getUserById(userId);
   if (!user) throw new Error('User not found.');
 
-  const profile = getUserProfile(userId) || null;
-  const goals = getNutritionGoals(userId) || null;
-  const mealLogs = getMealLogsForExport(userId);
-  const weightLogs = getWeightLogs(userId, 10000);
-  const waterLogs = getWaterLogs(userId, null, null, 10000);
-  const exerciseLogs = getExerciseLogs(userId, null, null);
-  const sleepLogs = getSleepLogs(userId, null, null);
+  const [profile, goals, mealLogs, weightLogs, waterLogs, exerciseLogs, sleepLogs] = await Promise.all([
+    getUserProfile(userId),
+    getNutritionGoals(userId),
+    getMealLogsForExport(userId),
+    getWeightLogs(userId, 10000),
+    getWaterLogs(userId, null, null, 10000),
+    getExerciseLogs(userId, null, null),
+    getSleepLogs(userId, null, null)
+  ]);
 
   return {
     user: {
@@ -543,7 +624,7 @@ export function exportUserData(userId) {
  * Get all meal logs for a user (full detail including detected items etc.)
  * for export purposes.
  */
-export function getMealLogsForExport(userId) {
+export async function getMealLogsForExport(userId) {
   return db.prepare(`
     SELECT * FROM meal_logs WHERE user_id = ? ORDER BY created_at DESC
   `).all(userId);
@@ -554,19 +635,19 @@ export function getMealLogsForExport(userId) {
 /**
  * Create default nutrition goals for user
  */
-export function createNutritionGoals(userId) {
+export async function createNutritionGoals(userId) {
   const stmt = db.prepare(`
     INSERT INTO nutrition_goals (user_id, daily_calorie_target, daily_protein_target, daily_carbs_target, daily_fats_target)
     VALUES (?, 2000, 150, 250, 65)
   `);
   
-  return stmt.run(userId).lastInsertRowid;
+  return (await stmt.run(userId)).lastInsertRowid;
 }
 
 /**
  * Get nutrition goals for user
  */
-export function getNutritionGoals(userId) {
+export async function getNutritionGoals(userId) {
   const stmt = db.prepare(`
     SELECT * FROM nutrition_goals WHERE user_id = ?
   `);
@@ -576,7 +657,7 @@ export function getNutritionGoals(userId) {
 /**
  * Update nutrition goals
  */
-export function updateNutritionGoals(userId, goals) {
+export async function updateNutritionGoals(userId, goals) {
   const stmt = db.prepare(`
     UPDATE nutrition_goals 
     SET daily_calorie_target = ?, daily_protein_target = ?, daily_carbs_target = ?, daily_fats_target = ?, updated_at = CURRENT_TIMESTAMP
@@ -597,22 +678,22 @@ export function updateNutritionGoals(userId, goals) {
 /**
  * Get a user's onboarding profile
  */
-export function getUserProfile(userId) {
+export async function getUserProfile(userId) {
   const stmt = db.prepare(`
     SELECT * FROM user_profiles WHERE user_id = ?
   `);
-  return stmt.get(userId) || null;
+  return (await stmt.get(userId)) || null;
 }
 
 /**
  * Insert or update a user's onboarding profile.
  * Marks onboarding as complete once a full profile is saved.
  */
-export function upsertUserProfile(userId, profile) {
-  const existing = getUserProfile(userId);
+export async function upsertUserProfile(userId, profile) {
+  const existing = await getUserProfile(userId);
 
   if (existing) {
-    db.prepare(`
+    await db.prepare(`
       UPDATE user_profiles
       SET age = ?, gender = ?, height_cm = ?, weight_kg = ?, activity_level = ?,
           goal = ?, dietary_preferences = ?, allergies = ?, onboarding_completed = 1,
@@ -630,7 +711,7 @@ export function upsertUserProfile(userId, profile) {
       userId
     );
   } else {
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO user_profiles
         (user_id, age, gender, height_cm, weight_kg, activity_level, goal, dietary_preferences, allergies, onboarding_completed)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
@@ -650,7 +731,7 @@ export function upsertUserProfile(userId, profile) {
   // Seed today's weight from the profile so the progress chart has a starting
   // point on day one. Insert-only: a weight the user checked in themselves for
   // today always wins, even when the profile is edited afterwards.
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO weight_logs (user_id, weight_kg, logged_on)
     VALUES (?, ?, ?)
     ON CONFLICT(user_id, logged_on) DO NOTHING
@@ -678,36 +759,35 @@ function formatWeightLog(row) {
  * re-checking in on the same morning corrects the number instead of adding a
  * second point. Returns the stored row.
  */
-export function saveWeightLog(userId, weightKg, loggedOn) {
-  db.prepare(`
+export async function saveWeightLog(userId, weightKg, loggedOn) {
+  await db.prepare(`
     INSERT INTO weight_logs (user_id, weight_kg, logged_on)
     VALUES (?, ?, ?)
     ON CONFLICT(user_id, logged_on) DO UPDATE SET weight_kg = excluded.weight_kg
   `).run(userId, weightKg, loggedOn);
 
-  return formatWeightLog(
-    db.prepare('SELECT id, weight_kg, logged_on FROM weight_logs WHERE user_id = ? AND logged_on = ?')
-      .get(userId, loggedOn)
-  );
+  return formatWeightLog(await db.prepare(
+    'SELECT id, weight_kg, logged_on FROM weight_logs WHERE user_id = ? AND logged_on = ?'
+  ).get(userId, loggedOn));
 }
 
 /**
  * Most recent weight entries, newest first.
  */
-export function getWeightLogs(userId, limit = 400) {
-  return db.prepare(`
+export async function getWeightLogs(userId, limit = 400) {
+  return (await db.prepare(`
     SELECT id, weight_kg, logged_on
     FROM weight_logs
     WHERE user_id = ?
     ORDER BY logged_on DESC
     LIMIT ?
-  `).all(userId, limit).map(formatWeightLog);
+  `).all(userId, limit)).map(formatWeightLog);
 }
 
 /**
  * Delete a single weight entry.
  */
-export function deleteWeightLog(id, userId) {
+export async function deleteWeightLog(id, userId) {
   return db.prepare('DELETE FROM weight_logs WHERE id = ? AND user_id = ?').run(id, userId);
 }
 
@@ -738,8 +818,8 @@ function formatWaterLog(row) {
  * Store today's water intake, replacing any existing entry for that day so a
  * corrected number does not stack up on the day already logged.
  */
-export function saveWaterLog(userId, intakeMl, loggedOn, goalMl = DEFAULT_WATER_GOAL_ML) {
-  db.prepare(`
+export async function saveWaterLog(userId, intakeMl, loggedOn, goalMl = DEFAULT_WATER_GOAL_ML) {
+  await db.prepare(`
     INSERT INTO water_logs (user_id, intake_ml, goal_ml, logged_on)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(user_id, logged_on) DO UPDATE SET
@@ -747,23 +827,20 @@ export function saveWaterLog(userId, intakeMl, loggedOn, goalMl = DEFAULT_WATER_
       goal_ml = excluded.goal_ml
   `).run(userId, intakeMl, goalMl, loggedOn);
 
-  return formatWaterLog(
-    db.prepare('SELECT id, intake_ml, goal_ml, logged_on FROM water_logs WHERE user_id = ? AND logged_on = ?')
-      .get(userId, loggedOn)
-  );
+  return formatWaterLog(await db.prepare(
+    'SELECT id, intake_ml, goal_ml, logged_on FROM water_logs WHERE user_id = ? AND logged_on = ?'
+  ).get(userId, loggedOn));
 }
 
 /**
  * Read the water log for a single day, or null when nothing is logged yet.
  */
-export function getWaterLogForDate(userId, date) {
-  return formatWaterLog(
-    db.prepare(`
+export async function getWaterLogForDate(userId, date) {
+  return formatWaterLog(await db.prepare(`
       SELECT id, intake_ml, goal_ml, logged_on
       FROM water_logs
       WHERE user_id = ? AND logged_on = ?
-    `).get(userId, date)
-  );
+    `).get(userId, date));
 }
 
 /**
@@ -772,25 +849,25 @@ export function getWaterLogForDate(userId, date) {
  * bars for days the user actually tracked, so an untracked day is not shown as
  * a day they drank nothing.
  */
-export function getWaterLogs(userId, startDate, endDate, limit = 31) {
+export async function getWaterLogs(userId, startDate, endDate, limit = 31) {
   const args = [userId];
   let where = 'user_id = ?';
   if (startDate) { where += ' AND logged_on >= ?'; args.push(startDate); }
   if (endDate) { where += ' AND logged_on <= ?'; args.push(endDate); }
   args.push(limit);
-  return db.prepare(`
+  return (await db.prepare(`
     SELECT id, intake_ml, goal_ml, logged_on
     FROM water_logs
     WHERE ${where}
     ORDER BY logged_on ASC
     LIMIT ?
-  `).all(...args).map(formatWaterLog);
+  `).all(...args)).map(formatWaterLog);
 }
 
 /**
  * Delete a single water entry.
  */
-export function deleteWaterLog(id, userId) {
+export async function deleteWaterLog(id, userId) {
   return db.prepare('DELETE FROM water_logs WHERE id = ? AND user_id = ?').run(id, userId);
 }
 
@@ -818,8 +895,8 @@ function formatProgressPhoto(row, { includeImage = false } = {}) {
  * `loggedOn` is explicit so a back-dated entry can be attached to the right
  * point on the weight chart.
  */
-export function saveProgressPhoto(userId, { imageBase64, note, weightKg, loggedOn }) {
-  const info = db.prepare(`
+export async function saveProgressPhoto(userId, { imageBase64, note, weightKg, loggedOn }) {
+  const info = await db.prepare(`
     INSERT INTO progress_photos (user_id, image_base64, note, weight_kg, logged_on)
     VALUES (?, ?, ?, ?, ?)
   `).run(
@@ -836,14 +913,14 @@ export function saveProgressPhoto(userId, { imageBase64, note, weightKg, loggedO
 /**
  * Progress photos newest first, without the base64 payloads.
  */
-export function getProgressPhotos(userId, limit = 60) {
-  return db.prepare(`
+export async function getProgressPhotos(userId, limit = 60) {
+  return (await db.prepare(`
     SELECT id, note, weight_kg, logged_on
     FROM progress_photos
     WHERE user_id = ?
     ORDER BY logged_on DESC, id DESC
     LIMIT ?
-  `).all(userId, limit).map((row) => formatProgressPhoto(row));
+  `).all(userId, limit)).map((row) => formatProgressPhoto(row));
 }
 
 /**
@@ -851,8 +928,8 @@ export function getProgressPhotos(userId, limit = 60) {
  * reads the two payloads it actually needs, rather than loading the whole
  * gallery's worth of base64.
  */
-export function getProgressPhotoById(id, userId) {
-  const row = db.prepare(`
+export async function getProgressPhotoById(id, userId) {
+  const row = await db.prepare(`
     SELECT id, note, weight_kg, logged_on, image_base64
     FROM progress_photos
     WHERE id = ? AND user_id = ?
@@ -864,8 +941,8 @@ export function getProgressPhotoById(id, userId) {
 /**
  * The oldest and newest photos, used as the before/after pair.
  */
-export function getProgressPhotoEndpoints(userId) {
-  const first = db.prepare(`
+export async function getProgressPhotoEndpoints(userId) {
+  const first = await db.prepare(`
     SELECT id, note, weight_kg, logged_on, image_base64
     FROM progress_photos
     WHERE user_id = ?
@@ -873,7 +950,7 @@ export function getProgressPhotoEndpoints(userId) {
     LIMIT 1
   `).get(userId);
 
-  const last = db.prepare(`
+  const last = await db.prepare(`
     SELECT id, note, weight_kg, logged_on, image_base64
     FROM progress_photos
     WHERE user_id = ?
@@ -890,7 +967,7 @@ export function getProgressPhotoEndpoints(userId) {
 /**
  * Delete a single progress photo.
  */
-export function deleteProgressPhoto(id, userId) {
+export async function deleteProgressPhoto(id, userId) {
   return db.prepare('DELETE FROM progress_photos WHERE id = ? AND user_id = ?').run(id, userId);
 }
 
@@ -902,7 +979,7 @@ export function deleteProgressPhoto(id, userId) {
  * Reads one day at a time so the engine can compare consecutive days and spot a
  * repeated meal the user could rotate out.
  */
-export function getDailyMacroTotals(userId, startDate, endDate) {
+export async function getDailyMacroTotals(userId, startDate, endDate) {
   return db.prepare(`
     SELECT
       DATE(created_at, 'localtime') as log_date,
@@ -922,7 +999,7 @@ export function getDailyMacroTotals(userId, startDate, endDate) {
  * many hit a "High" efficiency score. Rotating a meal type the user consistently
  * rates "Low" is the main lever the suggestions engine pulls.
  */
-export function getMealTypePerformance(userId, startDate, endDate) {
+export async function getMealTypePerformance(userId, startDate, endDate) {
   return db.prepare(`
     SELECT
       meal_type as mealType,
@@ -940,17 +1017,17 @@ export function getMealTypePerformance(userId, startDate, endDate) {
  * Most frequently logged meal names in a range, with their average macros.
  * Used to suggest rotating out a meal the user eats on autopilot.
  */
-export function getFrequentMeals(userId, startDate, endDate, limit = 5) {
+export async function getFrequentMeals(userId, startDate, endDate, limit = 5) {
   return db.prepare(`
     SELECT
-      meal_name as mealName,
+      MIN(meal_name) as mealName,
       COUNT(*) as timesLogged,
       ROUND(IFNULL(AVG(calories), 0)) as averageCalories,
       ROUND(IFNULL(AVG(protein), 0)) as averageProtein
     FROM meal_logs
     WHERE user_id = ? AND DATE(created_at, 'localtime') BETWEEN ? AND ?
     GROUP BY LOWER(TRIM(meal_name))
-    ORDER BY timesLogged DESC, mealName ASC
+    ORDER BY "timesLogged" DESC, "mealName" ASC
     LIMIT ?
   `).all(userId, startDate, endDate, limit);
 }
@@ -1034,7 +1111,7 @@ export function formatMealLogDetail(row) {
 /**
  * Save a new meal log entry
  */
-export function saveMealLog(mealData, userId) {
+export async function saveMealLog(mealData, userId) {
   const stmt = db.prepare(`
     INSERT INTO meal_logs (
       user_id, meal_type, category, meal_name, calories, protein, carbs, fats, fiber, sugar, sodium,
@@ -1044,7 +1121,7 @@ export function saveMealLog(mealData, userId) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
-  const info = stmt.run(
+  const info = await stmt.run(
     userId,
     mealData.mealType || 'Snack',
     mealData.category || 'Maintenance',
@@ -1107,17 +1184,17 @@ function buildHistoryFilter(userId, { startDate, endDate, search }) {
  * Get logs matching a date range / search term, with the total match count so the
  * client can render "Load more" and "showing X of Y".
  */
-export function getFilteredLogs(userId, { startDate, endDate, search, limit = 25, offset = 0 } = {}) {
+export async function getFilteredLogs(userId, { startDate, endDate, search, limit = 25, offset = 0 } = {}) {
   const { where, params } = buildHistoryFilter(userId, { startDate, endDate, search });
 
-  const rows = db.prepare(`
+  const rows = await db.prepare(`
     SELECT ${MEAL_LOG_SUMMARY_COLUMNS} FROM meal_logs
     WHERE ${where}
     ORDER BY created_at DESC, id DESC
     LIMIT ? OFFSET ?
   `).all(...params, limit, offset);
 
-  const { total } = db.prepare(`
+  const { total } = await db.prepare(`
     SELECT COUNT(*) as total FROM meal_logs WHERE ${where}
   `).get(...params);
 
@@ -1128,7 +1205,7 @@ export function getFilteredLogs(userId, { startDate, endDate, search, limit = 25
  * Aggregate totals across the same filters, so switching date range or search
  * updates the summary cards too instead of only the table.
  */
-export function getFilteredTotals(userId, { startDate, endDate, search } = {}) {
+export async function getFilteredTotals(userId, { startDate, endDate, search } = {}) {
   const { where, params } = buildHistoryFilter(userId, { startDate, endDate, search });
 
   return db.prepare(`
@@ -1148,33 +1225,33 @@ export function getFilteredTotals(userId, { startDate, endDate, search } = {}) {
 /**
  * Get all logs for today with optional pagination
  */
-export function getDailyLogs(userId, limit = 50, offset = 0) {
+export async function getDailyLogs(userId, limit = 50, offset = 0) {
   const stmt = db.prepare(`
     SELECT ${MEAL_LOG_SUMMARY_COLUMNS} FROM meal_logs 
     WHERE user_id = ? AND DATE(created_at, 'localtime') = DATE('now', 'localtime')
     ORDER BY created_at DESC
     LIMIT ? OFFSET ?
   `);
-  return stmt.all(userId, limit, offset).map(formatMealLogSummary);
+  return (await stmt.all(userId, limit, offset)).map(formatMealLogSummary);
 }
 
 /**
  * Get logs for specific date range
  */
-export function getLogsInDateRange(userId, startDate, endDate, limit = 50, offset = 0) {
+export async function getLogsInDateRange(userId, startDate, endDate, limit = 50, offset = 0) {
   const stmt = db.prepare(`
     SELECT ${MEAL_LOG_SUMMARY_COLUMNS} FROM meal_logs 
     WHERE user_id = ? AND DATE(created_at, 'localtime') BETWEEN ? AND ?
     ORDER BY created_at DESC
     LIMIT ? OFFSET ?
   `);
-  return stmt.all(userId, startDate, endDate, limit, offset).map(formatMealLogSummary);
+  return (await stmt.all(userId, startDate, endDate, limit, offset)).map(formatMealLogSummary);
 }
 
 /**
  * Get total nutritional stats for today
  */
-export function getDailyTotals(userId) {
+export async function getDailyTotals(userId) {
   const stmt = db.prepare(`
     SELECT 
       IFNULL(SUM(calories), 0) as totalCalories,
@@ -1193,7 +1270,7 @@ export function getDailyTotals(userId) {
 /**
  * Get total nutritional stats for specific date
  */
-export function getTotalsByDate(userId, date) {
+export async function getTotalsByDate(userId, date) {
   const stmt = db.prepare(`
     SELECT 
       IFNULL(SUM(calories), 0) as totalCalories,
@@ -1212,7 +1289,7 @@ export function getTotalsByDate(userId, date) {
 /**
  * Get last 30 days of daily totals (for the monthly line chart)
  */
-export function getMonthlyHistory(userId) {
+export async function getMonthlyHistory(userId) {
   const stmt = db.prepare(`
     SELECT
       DATE(created_at, 'localtime') as log_date,
@@ -1231,7 +1308,7 @@ export function getMonthlyHistory(userId) {
 /**
  * Get a specific meal log by ID, including the stored photo and detected items.
  */
-export function getMealLogById(id, userId) {
+export async function getMealLogById(id, userId) {
   const stmt = db.prepare(`
     SELECT * FROM meal_logs WHERE id = ? AND user_id = ?
   `);
@@ -1259,7 +1336,7 @@ const EDITABLE_MEAL_FIELDS = new Map([
  * single field without having to resend the whole record. Unknown keys are
  * ignored so the endpoint cannot be used to reassign ownership or edit ids.
  */
-export function updateMealLog(id, userId, mealData = {}) {
+export async function updateMealLog(id, userId, mealData = {}) {
   const assignments = [];
   const params = [];
 
@@ -1296,7 +1373,7 @@ export function updateMealLog(id, userId, mealData = {}) {
 /**
  * Delete a specific log by ID
  */
-export function deleteMealLog(id, userId) {
+export async function deleteMealLog(id, userId) {
   const stmt = db.prepare('DELETE FROM meal_logs WHERE id = ? AND user_id = ?');
   return stmt.run(id, userId);
 }
@@ -1304,7 +1381,7 @@ export function deleteMealLog(id, userId) {
 /**
  * Delete ALL logs for a user
  */
-export function deleteAllLogs(userId) {
+export async function deleteAllLogs(userId) {
   const stmt = db.prepare('DELETE FROM meal_logs WHERE user_id = ?');
   return stmt.run(userId);
 }
@@ -1323,7 +1400,7 @@ const MAX_MEAL_ACTIVITY_ROWS = 5000;
  * set of meals. Hours and minutes are extracted in SQL because created_at is
  * stored in UTC while the analytics must report the user's local clock.
  */
-export function getMealActivity(userId, startDate, endDate) {
+export async function getMealActivity(userId, startDate, endDate) {
   const stmt = db.prepare(`
     SELECT
       DATE(created_at, 'localtime') as log_date,
@@ -1342,12 +1419,12 @@ export function getMealActivity(userId, startDate, endDate) {
   return stmt.all(userId, startDate, endDate, MAX_MEAL_ACTIVITY_ROWS);
 }
 // ========== EXERCISE LOGS ==========
-export function getExerciseLogs(userId, startDate, endDate) {
+export async function getExerciseLogs(userId, startDate, endDate) {
   const args = [userId];
   let where = 'user_id = ?';
   if (startDate) { where += ' AND logged_on >= ?'; args.push(startDate); }
   if (endDate) { where += ' AND logged_on <= ?'; args.push(endDate); }
-  return db.prepare(`SELECT id, activity, duration_min, calories_burned, logged_on, created_at FROM exercise_logs WHERE ${where} ORDER BY logged_on DESC, id DESC`).all(...args).map((row) => ({
+  return (await db.prepare(`SELECT id, activity, duration_min, calories_burned, logged_on, created_at FROM exercise_logs WHERE ${where} ORDER BY logged_on DESC, id DESC`).all(...args)).map((row) => ({
     id: row.id,
     activity: row.activity,
     durationMin: row.duration_min,
@@ -1357,12 +1434,12 @@ export function getExerciseLogs(userId, startDate, endDate) {
   }));
 }
 
-export function saveExerciseLog(userId, activity, durationMin, caloriesBurned, loggedOn) {
-  const info = db.prepare(`
+export async function saveExerciseLog(userId, activity, durationMin, caloriesBurned, loggedOn) {
+  const info = await db.prepare(`
     INSERT INTO exercise_logs (user_id, activity, duration_min, calories_burned, logged_on)
     VALUES (?, ?, ?, ?, ?)
   `).run(userId, activity, durationMin || 0, caloriesBurned || 0, loggedOn);
-  const row = db.prepare('SELECT id, activity, duration_min, calories_burned, logged_on, created_at FROM exercise_logs WHERE id = ?').get(info.lastInsertRowid);
+  const row = await db.prepare('SELECT id, activity, duration_min, calories_burned, logged_on, created_at FROM exercise_logs WHERE id = ?').get(info.lastInsertRowid);
   return {
     id: row.id,
     activity: row.activity,
@@ -1373,23 +1450,23 @@ export function saveExerciseLog(userId, activity, durationMin, caloriesBurned, l
   };
 }
 
-export function deleteExerciseLog(id, userId) {
+export async function deleteExerciseLog(id, userId) {
   return db.prepare('DELETE FROM exercise_logs WHERE id = ? AND user_id = ?').run(id, userId);
 }
 
 // ========== SLEEP LOGS ==========
-export function getSleepLogForDate(userId, date) {
-  const row = db.prepare('SELECT id, sleep_hours, sleep_quality, logged_on, created_at FROM sleep_logs WHERE user_id = ? AND logged_on = ?').get(userId, date);
+export async function getSleepLogForDate(userId, date) {
+  const row = await db.prepare('SELECT id, sleep_hours, sleep_quality, logged_on, created_at FROM sleep_logs WHERE user_id = ? AND logged_on = ?').get(userId, date);
   if (!row) return null;
   return { id: row.id, sleepHours: row.sleep_hours, quality: row.sleep_quality, date: row.logged_on, createdAt: row.created_at };
 }
 
-export function getSleepLogs(userId, startDate, endDate) {
+export async function getSleepLogs(userId, startDate, endDate) {
   const args = [userId];
   let where = 'user_id = ?';
   if (startDate) { where += ' AND logged_on >= ?'; args.push(startDate); }
   if (endDate) { where += ' AND logged_on <= ?'; args.push(endDate); }
-  return db.prepare(`SELECT id, sleep_hours, sleep_quality, logged_on, created_at FROM sleep_logs WHERE ${where} ORDER BY logged_on DESC`).all(...args).map((row) => ({
+  return (await db.prepare(`SELECT id, sleep_hours, sleep_quality, logged_on, created_at FROM sleep_logs WHERE ${where} ORDER BY logged_on DESC`).all(...args)).map((row) => ({
     id: row.id,
     sleepHours: row.sleep_hours,
     quality: row.sleep_quality,
@@ -1398,16 +1475,16 @@ export function getSleepLogs(userId, startDate, endDate) {
   }));
 }
 
-export function saveSleepLog(userId, sleepHours, quality, loggedOn) {
-  db.prepare(`
+export async function saveSleepLog(userId, sleepHours, quality, loggedOn) {
+  await db.prepare(`
     INSERT INTO sleep_logs (user_id, sleep_hours, sleep_quality, logged_on)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(user_id, logged_on) DO UPDATE SET sleep_hours = excluded.sleep_hours, sleep_quality = excluded.sleep_quality
   `).run(userId, sleepHours, quality || null, loggedOn);
-  const row = db.prepare('SELECT id, sleep_hours, sleep_quality, logged_on, created_at FROM sleep_logs WHERE user_id = ? AND logged_on = ?').get(userId, loggedOn);
+  const row = await db.prepare('SELECT id, sleep_hours, sleep_quality, logged_on, created_at FROM sleep_logs WHERE user_id = ? AND logged_on = ?').get(userId, loggedOn);
   return { id: row.id, sleepHours: row.sleep_hours, quality: row.sleep_quality, date: row.logged_on, createdAt: row.created_at };
 }
 
-export function deleteSleepLog(id, userId) {
+export async function deleteSleepLog(id, userId) {
   return db.prepare('DELETE FROM sleep_logs WHERE id = ? AND user_id = ?').run(id, userId);
 }

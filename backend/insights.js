@@ -722,8 +722,13 @@ function buildWeightProgress(weightLogs, profile) {
 /**
  * Build the full Insights payload for a user over an inclusive date range.
  */
-export function getInsights(userId, { startDate, endDate }) {
-  const goalsRow = getNutritionGoals(userId);
+export async function getInsights(userId, { startDate, endDate }) {
+  const [goalsRow, profile, meals, weightLogs] = await Promise.all([
+    getNutritionGoals(userId),
+    getUserProfile(userId),
+    getMealActivity(userId, startDate, endDate),
+    getWeightLogs(userId, WEIGHT_HISTORY_LIMIT)
+  ]);
 
   const targets = {
     calories: goalsRow?.daily_calorie_target || 0,
@@ -732,11 +737,9 @@ export function getInsights(userId, { startDate, endDate }) {
     fats: goalsRow?.daily_fats_target || 0
   };
 
-  const profile = getUserProfile(userId);
-  const meals = getMealActivity(userId, startDate, endDate);
   const daily = buildDailySeries(meals, startDate, endDate);
 
-  const weight = buildWeightProgress(getWeightLogs(userId, WEIGHT_HISTORY_LIMIT), profile);
+  const weight = buildWeightProgress(weightLogs, profile);
 
   // The saved targets still reflect the weight from onboarding, so flag it when
   // logging a new weight has moved them off.

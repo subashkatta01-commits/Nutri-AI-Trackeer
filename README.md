@@ -28,6 +28,37 @@ frontend is served from a separate local origin, the server allows ports 3000 an
 of exact origins to use a different allowlist, for example
 `CORS_ORIGIN=http://localhost:5173`.
 
+## Supabase database
+
+The app can use Supabase Postgres while keeping its existing username/password
+login. In Supabase, open **Project Settings → Database** and copy a PostgreSQL
+connection string (use the Session pooler for a long-running Node server if the
+direct connection is not reachable). Set it as `DATABASE_URL` in the server's
+`.env` file. This is a private server credential: do not put it in frontend
+code, commit it, or use a Supabase `anon` key in its place. The database tables
+have row-level security enabled and are not granted to Supabase's `anon` or
+`authenticated` API roles; the backend connects directly and applies the
+existing signed-in-user checks.
+
+If Node.js reports a certificate-chain error, download the project's root
+certificate from **Project Settings → Database → SSL Configuration**, save it
+as `supabase-root.crt` in the project directory, and set
+`DATABASE_SSL_CA_PATH=./supabase-root.crt` in `.env`. TLS certificate
+verification stays enabled; do not disable it to work around certificate errors.
+
+On startup, the server creates any missing app tables and indexes. To bring
+existing local records from `diet_tracker.sqlite` into a fresh Supabase project,
+stop the app and run:
+
+```bash
+npm run db:migrate:supabase
+```
+
+The migration refuses to import if any destination app table already contains
+rows; it does not merge or overwrite data. Keep a backup of the SQLite file
+before migration. After it succeeds, start the app with `DATABASE_URL` set.
+Without `DATABASE_URL`, the app continues to use its local SQLite database.
+
 ## AI provider
 
 Meal analysis and the Nutrition Coach are handled server-side using the selected
@@ -53,7 +84,8 @@ vision-capable model enabled and `GROQ_MODEL` needs to point at one that is.
 ## Environment variables
 
 See `.env.example` for the full list. `AUTH_SECRET` and the selected AI
-provider's API key are required to start; `PORT` and model names are optional.
+provider's API key are required to start; `DATABASE_URL`, `PORT`, and model
+names are optional.
 Signup email verification also requires `BREVO_API_KEY` and `MAIL_FROM_EMAIL`;
 the server starts without them, but signup returns a configuration error until
 mail delivery is configured.
