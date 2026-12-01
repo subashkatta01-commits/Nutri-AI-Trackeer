@@ -23,6 +23,7 @@ let currentProfile = null;
 let onboardingStep = 1;
 let onboardingEditMode = false;
 let onboardingInitialized = false;
+const API_BASE_URL='https://nutri-ai-trackeer.onrender.com'
 
 const TOTAL_ONBOARDING_STEPS = 4;
 
@@ -331,7 +332,7 @@ async function handleLogin(e) {
   const password = document.getElementById('loginPassword').value;
 
   try {
-    const response = await fetch('/api/auth/login', {
+    const response = await fetch(API_BASE_URL + '/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password })
@@ -391,7 +392,7 @@ async function handleSignup(e) {
   }
 
   try {
-    const response = await fetch('/api/auth/signup', {
+    const response = await fetch(API_BASE_URL + '/api/auth/signup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, email, password })
@@ -459,7 +460,7 @@ async function handleEmailVerification(event) {
   setVerificationMessage('Verifying code...', 'info');
 
   try {
-    const response = await fetch('/api/auth/verify-email', {
+    const response = await fetch(API_BASE_URL + '/api/auth/verify-email', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: pendingVerificationEmail, code })
@@ -503,7 +504,7 @@ async function handleResendVerification() {
   button.disabled = true;
   setVerificationMessage('Requesting new code...', 'info');
   try {
-    const response = await fetch('/api/auth/resend-verification', {
+    const response = await fetch(API_BASE_URL + '/api/auth/resend-verification', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: pendingVerificationEmail })
@@ -731,7 +732,7 @@ async function submitOnboarding() {
   btn.disabled = true;
 
   try {
-    const response = await fetch('/api/profile', {
+    const response = await fetch(API_BASE_URL + '/api/profile', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -814,7 +815,7 @@ function applyGoalToMealForm(goal) {
 
 async function loadProfile() {
   try {
-    const response = await fetch('/api/profile', {
+    const response = await fetch(API_BASE_URL + '/api/profile', {
       headers: { 'Authorization': `Bearer ${authToken}` }
     });
 
@@ -891,7 +892,7 @@ function escapeHtml(value) {
 
 async function loadNutritionGoals() {
   try {
-    const response = await fetch('/api/goals', {
+    const response = await fetch(API_BASE_URL + '/api/goals', {
       headers: { 'Authorization': `Bearer ${authToken}` }
     });
 
@@ -946,7 +947,7 @@ async function handleSaveGoals(e) {
   };
 
   try {
-    const response = await fetch('/api/goals', {
+    const response = await fetch(API_BASE_URL + '/api/goals', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -1010,7 +1011,7 @@ async function handleChangePassword(e) {
   }
 
   try {
-    const response = await fetch('/api/auth/change-password', {
+    const response = await fetch(API_BASE_URL + '/api/auth/change-password', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1063,7 +1064,7 @@ async function handleForgotPassword(e) {
   }
 
   try {
-    const response = await fetch('/api/auth/forgot-password', {
+    const response = await fetch(API_BASE_URL + '/api/auth/forgot-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email })
@@ -1124,7 +1125,7 @@ async function handleForgotPasswordModal(e) {
   }
 
   try {
-    const response = await fetch('/api/auth/forgot-password', {
+    const response = await fetch(API_BASE_URL + '/api/auth/forgot-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email })
@@ -1222,7 +1223,7 @@ async function handleResetPassword(e) {
   }
 
   try {
-    const response = await fetch('/api/auth/reset-password', {
+    const response = await fetch(API_BASE_URL + '/api/auth/reset-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token, newPassword })
@@ -1265,7 +1266,7 @@ async function handleExportCsv() {
   messageDiv.className = 'message';
 
   try {
-    const response = await fetch('/api/export/csv', {
+    const response = await fetch(API_BASE_URL + '/api/export/csv', {
       headers: { 'Authorization': `Bearer ${authToken}` }
     });
 
@@ -1305,7 +1306,7 @@ async function handleExportPdf() {
   messageDiv.className = 'message';
 
   try {
-    const response = await fetch('/api/export/pdf', {
+    const response = await fetch(API_BASE_URL + '/api/export/pdf', {
       headers: { 'Authorization': `Bearer ${authToken}` }
     });
 
@@ -1383,7 +1384,7 @@ async function handleDeleteAccount(e) {
 
 async function executeDeleteAccount(password) {
   try {
-    const response = await fetch('/api/auth/account', {
+    const response = await fetch(API_BASE_URL + '/api/auth/account', {
       method: 'DELETE',
       headers: {
         'Content-Type': 'application/json',
@@ -1772,7 +1773,7 @@ async function loadHistory({ reset = true } = {}) {
   if (reset) renderHistoryLoading();
 
   try {
-    const response = await fetch(`/api/history?${buildHistoryQuery(offset)}`, {
+    const response = await fetch(API_BASE_URL + `/api/history?${buildHistoryQuery(offset)}`, {
       headers: { 'Authorization': `Bearer ${authToken}` }
     });
 
@@ -2045,7 +2046,7 @@ async function saveMealEdit(event, id) {
   };
 
   try {
-    const response = await fetch(`/api/logs/${id}`, {
+    const response = await fetch(API_BASE_URL + `/api/logs/${id}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -2092,7 +2093,7 @@ async function openMealDetails(id) {
     let log = detailCache.get(id);
 
     if (!log) {
-      const response = await fetch(`/api/logs/${id}`, {
+      const response = await fetch(API_BASE_URL + `/api/logs/${id}`, {
         headers: { 'Authorization': `Bearer ${authToken}` }
       });
 
@@ -2408,7 +2409,7 @@ async function handleFormSubmit(e) {
         ? '<i class="fa-solid fa-spinner fa-spin"></i> Analyzing...'
         : `<i class="fa-solid fa-clock fa-spin"></i> AI is busy, retrying (${attempt}/${maxAttempts})...`;
 
-      response = await fetch('/api/analyze-meal', {
+      response = await fetch(API_BASE_URL + '/api/analyze-meal', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2585,7 +2586,7 @@ function displayAnalysisResult(data) {
 
 async function loadDailyData() {
   try {
-    const response = await fetch('/api/daily-history', {
+    const response = await fetch(API_BASE_URL + '/api/daily-history', {
       headers: { 'Authorization': `Bearer ${authToken}` }
     });
 
@@ -2737,7 +2738,7 @@ function updateHistoryTable(logs) {
 
 async function deleteMeal(id) {
   try {
-    const response = await fetch(`/api/logs/${id}`, {
+    const response = await fetch(API_BASE_URL + `/api/logs/${id}`, {
       method: 'DELETE',
       headers: { 'Authorization': `Bearer ${authToken}` }
     });
@@ -2763,7 +2764,7 @@ async function handleClearAll() {
   if (!confirm('Delete ALL meal logs? This cannot be undone.')) return;
 
   try {
-    const response = await fetch('/api/daily-history', {
+    const response = await fetch(API_BASE_URL + '/api/daily-history', {
       method: 'DELETE',
       headers: { 'Authorization': `Bearer ${authToken}` }
     });
@@ -2800,7 +2801,7 @@ function closeMonthlyModal() {
 
 async function fetchMonthlyData() {
   try {
-    const response = await fetch('/api/monthly-history', {
+    const response = await fetch(API_BASE_URL + '/api/monthly-history', {
       headers: { 'Authorization': `Bearer ${authToken}` }
     });
 
@@ -2938,7 +2939,7 @@ async function loadInsights() {
   insightsState.loading = true;
 
   try {
-    const response = await fetch(`/api/insights?days=${insightsState.days}`, {
+    const response = await fetch(API_BASE_URL + `/api/insights?days=${insightsState.days}`, {
       headers: { 'Authorization': `Bearer ${authToken}` }
     });
 
@@ -3330,7 +3331,7 @@ async function handleCoachSubmit(event) {
   const timeoutId = window.setTimeout(() => controller.abort(), 45000);
 
   try {
-    const response = await fetch('/api/coach', {
+    const response = await fetch(API_BASE_URL + '/api/coach', {
       signal: controller.signal,
       method: 'POST',
       headers: {
@@ -3538,7 +3539,7 @@ async function handleWeightSubmit(e) {
   if (submitBtn) submitBtn.disabled = true;
 
   try {
-    const response = await fetch('/api/weight', {
+    const response = await fetch(API_BASE_URL + '/api/weight', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -3601,7 +3602,7 @@ async function handleWaterSubmit(e) {
   }
   if (submitBtn) submitBtn.disabled = true;
   try {
-    const response = await fetch('/api/water', {
+    const response = await fetch(API_BASE_URL + '/api/water', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
       body: JSON.stringify({ intakeMl })
@@ -3628,7 +3629,7 @@ async function handleExerciseSubmit(e) {
   if (!activity) { setExerciseMessage('Activity is required.', 'error'); return; }
   if (submitBtn) submitBtn.disabled = true;
   try {
-    const response = await fetch('/api/exercise', {
+    const response = await fetch(API_BASE_URL + '/api/exercise', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
       body: JSON.stringify({ activity, durationMin: duration, caloriesBurned: calories })
@@ -3653,7 +3654,7 @@ async function handleSleepSubmit(e) {
   if (!Number.isFinite(hours)) { setSleepMessage('Enter sleep hours.', 'error'); return; }
   if (submitBtn) submitBtn.disabled = true;
   try {
-    const response = await fetch('/api/sleep', {
+    const response = await fetch(API_BASE_URL + '/api/sleep', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
       body: JSON.stringify({ sleepHours: hours, quality })
@@ -3679,11 +3680,11 @@ async function loadHealthData() {
   const rangeQuery = `startDate=${startDate}&endDate=${todayString}`;
   const headers = { 'Authorization': `Bearer ${authToken}` };
   const requests = await Promise.allSettled([
-    fetch(`/api/water?${rangeQuery}`, { headers }),
-    fetch(`/api/exercise?${rangeQuery}`, { headers }),
-    fetch(`/api/sleep?${rangeQuery}`, { headers }),
-    fetch(`/api/water?date=${todayString}`, { headers }),
-    fetch(`/api/sleep?date=${todayString}`, { headers })
+    fetch(API_BASE_URL + `/api/water?${rangeQuery}`, { headers }),
+    fetch(API_BASE_URL + `/api/exercise?${rangeQuery}`, { headers }),
+    fetch(API_BASE_URL + `/api/sleep?${rangeQuery}`, { headers }),
+    fetch(API_BASE_URL + `/api/water?date=${todayString}`, { headers }),
+    fetch(API_BASE_URL + `/api/sleep?date=${todayString}`, { headers })
   ]);
 
   const [waterHistory, exerciseHistory, sleepHistory, waterToday, sleepToday] = requests;
@@ -3762,7 +3763,7 @@ async function applySuggestedTargets() {
   if (!confirmed) return;
 
   try {
-    const response = await fetch('/api/goals', {
+    const response = await fetch(API_BASE_URL + '/api/goals', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
