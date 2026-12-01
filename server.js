@@ -151,7 +151,8 @@ app.use((req, res, next) => {
   next();
 });
 app.use(cors({
-  origin: (origin, callback) => callback(null, !origin || allowedOrigins.includes(origin))
+  origin: (origin, callback) => callback(null, !origin || allowedOrigins.includes(origin)),
+  credentials: true
 }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.static(frontendDir));
