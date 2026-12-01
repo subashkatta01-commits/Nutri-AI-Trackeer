@@ -11,7 +11,7 @@ dotenv.config();
 
 const { types } = pg;
 const databaseUrl = process.env.DATABASE_URL?.trim();
-const isSupabase = Boolean(databaseUrl);
+let isSupabase = Boolean(databaseUrl);
 const localTimeZone = (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC').replace(/'/g, "''");
 let db;
 let postgresPool;
@@ -21,41 +21,53 @@ if (isSupabase) {
   types.setTypeParser(20, Number);
   types.setTypeParser(1700, Number);
   postgresPool = createPostgresPool(databaseUrl);
-  postgresReady = readFileSync(new URL('./supabase-schema.sql', import.meta.url), 'utf8')
-    .split(';')
-    .map((statement) => statement.trim())
-    .filter(Boolean)
-    .reduce((ready, statement) => ready.then(() => postgresPool.query(statement)), Promise.resolve());
-  db = {
-    prepare(sql) {
-      const postgresSql = toPostgresSql(sql, localTimeZone);
-      return {
-        async all(...params) {
-          await postgresReady;
-          return (await postgresPool.query(postgresSql, params)).rows;
-        },
-        async get(...params) {
-          await postgresReady;
-          return (await postgresPool.query(postgresSql, params)).rows[0];
-        },
-        async run(...params) {
-          await postgresReady;
-          let query = postgresSql;
-          if (/^\s*INSERT\s+INTO\s+(?!pending_signups\b)/i.test(query) && !/\bRETURNING\b/i.test(query)) {
-            query += ' RETURNING id';
+  try {
+    postgresReady = readFileSync(new URL('./supabase-schema.sql', import.meta.url), 'utf8')
+      .split(';')
+      .map((statement) => statement.trim())
+      .filter(Boolean)
+      .reduce((ready, statement) => ready.then(() => postgresPool.query(statement)), Promise.resolve());
+    await postgresReady;
+    db = {
+      prepare(sql) {
+        const postgresSql = toPostgresSql(sql, localTimeZone);
+        return {
+          async all(...params) {
+            await postgresReady;
+            return (await postgresPool.query(postgresSql, params)).rows;
+          },
+          async get(...params) {
+            await postgresReady;
+            return (await postgresPool.query(postgresSql, params)).rows[0];
+          },
+          async run(...params) {
+            await postgresReady;
+            let query = postgresSql;
+            if (/^\s*INSERT\s+INTO\s+(?!pending_signups\b)/i.test(query) && !/\bRETURNING\b/i.test(query)) {
+              query += ' RETURNING id';
+            }
+            const result = await postgresPool.query(query, params);
+            return { changes: result.rowCount, lastInsertRowid: result.rows[0]?.id };
           }
-          const result = await postgresPool.query(query, params);
-          return { changes: result.rowCount, lastInsertRowid: result.rows[0]?.id };
-        }
-      };
-    }
-  };
-} else {
+        };
+      }
+    };
+  } catch (error) {
+    console.error(
+      `Database connection failed (${error.code || error.name}): ${error.message}`
+    );
+    console.error('Falling back to the local SQLite database.');
+    await postgresPool.end().catch(() => {});
+    postgresPool = undefined;
+    postgresReady = Promise.resolve();
+    isSupabase = false;
+  }
+}
+
+if (!isSupabase) {
   db = new Database('diet_tracker.sqlite');
   db.pragma('journal_mode = WAL');
 }
-
-if (isSupabase) await postgresReady;
 
 if (!isSupabase) {
 // Step 1: Create basic tables if they don't exist
