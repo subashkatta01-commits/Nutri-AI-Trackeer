@@ -501,7 +501,7 @@ function buildMostCommonMeals(meals) {
   }
 
   const items = Array.from(byMeal.values())
-    .sort((a, b) => b.times - a.times || b.lastLogged.localeCompare(a.lastLogged))
+    .sort((a, b) => b.times - a.times || String(b.lastLogged || '').localeCompare(String(a.lastLogged || '')))
     .slice(0, TOP_MEAL_COUNT)
     .map((entry) => ({
       name: entry.name,
