@@ -3239,9 +3239,9 @@ function renderWeightProgress(weight) {
     return;
   }
 
-  if (stats) {
-    const trendLabel = { down: 'Trending down', up: 'Trending up', steady: 'Holding steady' }[weight.trend];
+  const trendLabel = { down: 'Trending down', up: 'Trending up', steady: 'Holding steady' }[weight.trend] || '';
 
+  if (stats) {
     stats.innerHTML = [
       weightStat('Current', `${weight.latestWeight} kg`),
       weightStat('Total change', formatSigned(weight.changeKg, ' kg'), weight.trend),
