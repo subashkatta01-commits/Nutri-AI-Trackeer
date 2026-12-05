@@ -25,7 +25,7 @@ let onboardingEditMode = false;
 let onboardingInitialized = false;
 const API_BASE_URL='https://nutri-ai-trackeer.onrender.com'
 
-const TOTAL_ONBOARDING_STEPS = 4;
+const TOTAL_ONBOARDING_STEPS = 4; 
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 52;
 
