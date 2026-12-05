@@ -30,3 +30,10 @@ test('escapes a time zone before embedding it in the SQL expression', () => {
     "SELECT ((created_at AT TIME ZONE 'UTC'' --')::date)"
   );
 });
+
+test('keeps insights log dates as text for consistent database results', () => {
+  assert.equal(
+    toPostgresSql("SELECT CAST(DATE(created_at, 'localtime') AS TEXT) AS log_date", 'Asia/Kolkata'),
+    "SELECT CAST(((created_at AT TIME ZONE 'Asia/Kolkata')::date) AS TEXT) AS log_date"
+  );
+});

@@ -1415,7 +1415,7 @@ const MAX_MEAL_ACTIVITY_ROWS = 5000;
 export async function getMealActivity(userId, startDate, endDate) {
   const stmt = db.prepare(`
     SELECT
-      DATE(created_at, 'localtime') as log_date,
+      CAST(DATE(created_at, 'localtime') AS TEXT) as log_date,
       CAST(strftime('%H', created_at, 'localtime') AS INTEGER) as log_hour,
       CAST(strftime('%M', created_at, 'localtime') AS INTEGER) as log_minute,
       meal_type,
