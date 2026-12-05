@@ -23,7 +23,14 @@ let currentProfile = null;
 let onboardingStep = 1;
 let onboardingEditMode = false;
 let onboardingInitialized = false;
-const API_BASE_URL='https://nutri-ai-trackeer.onrender.com'
+const API_BASE_URL = (() => {
+  const { hostname, origin, port, protocol } = window.location;
+  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1';
+
+  if (!isLocalHost) return 'https://nutri-ai-trackeer.onrender.com';
+  if (port === '5500') return `${protocol}//${hostname}:3001`;
+  return origin;
+})();
 
 const TOTAL_ONBOARDING_STEPS = 4; 
 
