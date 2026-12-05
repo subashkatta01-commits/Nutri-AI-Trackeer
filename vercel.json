@@ -1,5 +1,4 @@
 {
-  "rootDirectory": "frontend",
   "outputDirectory": "public",
   "cleanUrls": true,
   "trailingSlash": false
